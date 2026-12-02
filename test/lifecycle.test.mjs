@@ -10,6 +10,7 @@ import { recall, recentFallback } from '../lib/retrieval.js';
 import { buildAProfile } from '../lib/profile.js';
 import { buildTimeline } from '../lib/timeline.js';
 import { applyExtraction } from '../lib/extract.js';
+import { expandQuery } from '../lib/query.js';
 import { registerTools } from '../lib/tools.js';
 import { ProfileStore } from '../lib/profile.js';
 import { createClaimMeta } from '../lib/confidence.js';
@@ -372,5 +373,49 @@ test('loader quarantines malformed records instead of crashing', async () => {
   assert.equal(store.quarantine.length, 1);
   assert.equal(store.quarantine[0].count, 4);
   assert.ok(await fs.stat(store.quarantine[0].file).then(() => true).catch(() => false));
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+
+test('query expansion lets a bare follow-up find the previous topic', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'holo-expand-'));
+  const config = normalizeConfig({ activeWindowEnabled: false });
+  const store = new HoloStore(dir, config);
+  await store.whenReady();
+  const project = projectIdFor('D:\\work\\demo');
+  const now = Date.now();
+  store.insert({
+    id: newId('l1'),
+    layer: 'l1',
+    scope: 'project',
+    projectKey: project.key,
+    projectLabel: project.label,
+    importance: 5,
+    createdAt: now,
+    updatedAt: now,
+    hash: contentHash('summary'),
+    sessionId: 's-1',
+    turn: 3,
+    cwd: 'D:\\work\\demo',
+    summary: '水族箱过滤器每三周清洗一次。',
+    topics: [],
+  });
+  store.insert(
+    baseRecord('l2', project, {
+      id: newId('l2'),
+      text: '水族箱过滤器每三周清洗一次。',
+      kind: 'decision',
+      tags: [],
+      confidence: 0.9,
+    }),
+  );
+  const embedder = new EmbeddingClient(config);
+  const options = { projectKey: project.key, maxChars: 2000, minScore: 0.12, counts: { l1: 0, l2: 5, l3: 0 } };
+  const bare = await recall(store, embedder, config, '继续', options);
+  assert.equal(bare, null, 'a bare follow-up alone should not match');
+  const expanded = expandQuery('继续', { summary: '水族箱过滤器每三周清洗一次。' });
+  const found = await recall(store, embedder, config, expanded, options);
+  assert.ok(found, 'expanded query finds the previous topic');
+  assert.ok(found.items.some((item) => item.record.text.includes('水族箱过滤器')));
   await fs.rm(dir, { recursive: true, force: true });
 });

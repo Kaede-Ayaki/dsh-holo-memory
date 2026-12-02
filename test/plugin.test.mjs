@@ -85,6 +85,8 @@ test('apply registers tools, guidance section and lifecycle listeners', async ()
   apply(ctx, {
     storageDir: dir,
     extractMinTurnChars: 1,
+    extractBatchQuietMs: 0,
+    extractBatchMaxTurns: 1,
     extractEnabled: true,
     injectEnabled: true,
   });
@@ -125,6 +127,8 @@ test('holo pre-step consumes neuronMemory.expand as an associative channel', asy
   apply(ctx, {
     storageDir: dir,
     extractMinTurnChars: 1,
+    extractBatchQuietMs: 0,
+    extractBatchMaxTurns: 1,
     extractEnabled: true,
     injectEnabled: true,
     activeWindowEnabled: false,
@@ -253,7 +257,9 @@ test('runtime switches block automatic read and write independently', async () =
     'utf8',
   );
   const readCtx = fakeCtx();
-  apply(readCtx, { storageDir: readDir, extractMinTurnChars: 1, injectEnabled: true, injectMaxChars: 800 });
+  apply(readCtx, { storageDir: readDir, extractMinTurnChars: 1,
+    extractBatchQuietMs: 0,
+    extractBatchMaxTurns: 1, injectEnabled: true, injectMaxChars: 800 });
   const readSession = { id: 's-read-off', header: { cwd: 'D:\\work\\demo', delegationDepth: 0 } };
   const readUser = message('user', '这个项目部署到 Windows 的测试命令是什么？');
   const readDecision = { kind: 'enter', messages: [readUser] };
@@ -267,7 +273,9 @@ test('runtime switches block automatic read and write independently', async () =
   const readOnDir = await fs.mkdtemp(path.join(os.tmpdir(), 'holo-toggle-read-on-'));
   await seedReadMemory(readOnDir);
   const readOnCtx = fakeCtx();
-  apply(readOnCtx, { storageDir: readOnDir, extractMinTurnChars: 1, injectEnabled: true, injectMaxChars: 800 });
+  apply(readOnCtx, { storageDir: readOnDir, extractMinTurnChars: 1,
+    extractBatchQuietMs: 0,
+    extractBatchMaxTurns: 1, injectEnabled: true, injectMaxChars: 800 });
   const readOnUser = message('user', '这个项目部署到 Windows 的测试命令是什么？');
   const readOnDecision = { kind: 'enter', messages: [readOnUser] };
   const readOnResults = [];
@@ -284,7 +292,9 @@ test('runtime switches block automatic read and write independently', async () =
     'utf8',
   );
   const writeCtx = fakeCtx();
-  apply(writeCtx, { storageDir: writeDir, extractMinTurnChars: 1, extractEnabled: true, injectEnabled: true });
+  apply(writeCtx, { storageDir: writeDir, extractMinTurnChars: 1,
+    extractBatchQuietMs: 0,
+    extractBatchMaxTurns: 1, extractEnabled: true, injectEnabled: true });
   const writeSession = { id: 's-write-off', header: { cwd: 'D:\\work\\demo', delegationDepth: 0 } };
   await emit(writeCtx, 'session/event', writeSession, { type: 'turn/start', data: { turn: 1 } });
   await emit(writeCtx, 'session/event', writeSession, { type: 'user/message', data: message('user', '记住：这个项目用 pnpm。') });
@@ -293,7 +303,7 @@ test('runtime switches block automatic read and write independently', async () =
     data: { message: message('assistant', '好的。') },
   });
   await emit(writeCtx, 'session/event', writeSession, { type: 'turn/end', data: { turn: 1, reason: { kind: 'complete' } } });
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await new Promise((resolve) => setTimeout(resolve, 700));
   const writeL1 = await fs.readFile(path.join(writeDir, 'l1.json'), 'utf8').catch(() => null);
   assert.equal(writeL1, null, 'write switch off: no L1 persisted');
   await fs.rm(writeDir, { recursive: true, force: true });
@@ -305,6 +315,8 @@ test('a completed turn is distilled into L1 and injected on the next turn', asyn
   apply(ctx, {
     storageDir: dir,
     extractMinTurnChars: 1,
+    extractBatchQuietMs: 0,
+    extractBatchMaxTurns: 1,
     extractEnabled: true,
     injectEnabled: true,
     injectMaxChars: 800,
@@ -335,3 +347,62 @@ test('a completed turn is distilled into L1 and injected on the next turn', asyn
 });
 
 
+
+
+test('consecutive turns are batched into one extraction after the quiet window', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'holo-batch-'));
+  const ctx = fakeCtx();
+  apply(ctx, {
+    storageDir: dir,
+    extractMinTurnChars: 1,
+    extractEnabled: true,
+    extractBatchQuietMs: 80,
+    extractBatchMaxTurns: 5,
+    injectEnabled: false,
+  });
+  const session = { id: 's-batch', header: { cwd: 'D:\\work\\demo', delegationDepth: 0 } };
+  for (const turn of [1, 2]) {
+    await emit(ctx, 'session/event', session, { type: 'turn/start', data: { turn } });
+    await emit(ctx, 'session/event', session, {
+      type: 'user/message',
+      data: message('user', `第${turn}轮问题：记住这个项目用 pnpm。`),
+    });
+    await emit(ctx, 'session/event', session, {
+      type: 'assistant/message',
+      data: { message: message('assistant', '好的。') },
+    });
+    await emit(ctx, 'session/event', session, { type: 'turn/end', data: { turn, reason: { kind: 'complete' } } });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  const l1 = JSON.parse(await fs.readFile(path.join(dir, 'l1.json'), 'utf8'));
+  assert.equal(l1.length, 1, 'two quick turns become one extraction');
+  assert.equal(l1[0].turn, 2);
+  assert.match(l1[0].summary, /第1轮问题/);
+  assert.match(l1[0].summary, /第2轮问题/);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('max-turns emits immediately instead of waiting for the quiet window', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'holo-batch-max-'));
+  const ctx = fakeCtx();
+  apply(ctx, {
+    storageDir: dir,
+    extractMinTurnChars: 1,
+    extractEnabled: true,
+    extractBatchQuietMs: 5000,
+    extractBatchMaxTurns: 2,
+    injectEnabled: false,
+  });
+  const session = { id: 's-batch-max', header: { cwd: 'D:\\work\\demo', delegationDepth: 0 } };
+  for (const turn of [1, 2]) {
+    await emit(ctx, 'session/event', session, { type: 'turn/start', data: { turn } });
+    await emit(ctx, 'session/event', session, { type: 'user/message', data: message('user', `第${turn}轮：记住 pnpm。`) });
+    await emit(ctx, 'session/event', session, { type: 'assistant/message', data: { message: message('assistant', '好。') } });
+    await emit(ctx, 'session/event', session, { type: 'turn/end', data: { turn, reason: { kind: 'complete' } } });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const l1 = JSON.parse(await fs.readFile(path.join(dir, 'l1.json'), 'utf8'));
+  assert.equal(l1.length, 1);
+  assert.equal(l1[0].turn, 2);
+  await fs.rm(dir, { recursive: true, force: true });
+});

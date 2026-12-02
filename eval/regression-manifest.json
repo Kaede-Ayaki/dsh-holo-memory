@@ -8,6 +8,6 @@
   "expectedIds": 539,
   "datasetFile": "eval/dataset-human.jsonl",
   "datasetSha256": "51769b941f7ac93413bdd67bbae4f9a59695b73829362d97cc69b21da7db4ee5",
-  "storeSnapshotSha256": "9d460a12326965beb434ae0587c6dff7186e32422ba2c48385558a821be40c44",
+  "storeSnapshotSha256": "92ed3ba08b82135d2bf5c515fbe84d2bdde2ae99903b95701e68af6bbbd01f35",
   "policy": "private: contains real user queries; kept out of the repository (gitignored). The SHA-256 is the stable identity for reproductions; Baseline files in eval/ record the same hash."
 }

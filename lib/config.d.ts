@@ -44,6 +44,8 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     extractTemperature: z<number, number, "defined">;
     extractMinTurnChars: z<number, number, "defined">;
     extractMaxTranscriptChars: z<number, number, "defined">;
+    extractBatchQuietMs: z<number, number, "defined">;
+    extractBatchMaxTurns: z<number, number, "defined">;
     /** Max verbatim excerpt stored on a source pointer. */
     sourceExcerptMaxChars: z<number, number, "defined">;
     /** Daily maintenance: archive stale L1 dialogue summaries. */
@@ -115,6 +117,8 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     extractTemperature: z<number, number, "defined">;
     extractMinTurnChars: z<number, number, "defined">;
     extractMaxTranscriptChars: z<number, number, "defined">;
+    extractBatchQuietMs: z<number, number, "defined">;
+    extractBatchMaxTurns: z<number, number, "defined">;
     /** Max verbatim excerpt stored on a source pointer. */
     sourceExcerptMaxChars: z<number, number, "defined">;
     /** Daily maintenance: archive stale L1 dialogue summaries. */
@@ -172,6 +176,10 @@ export type HoloConfig = {
     extractTemperature: number;
     extractMinTurnChars: number;
     extractMaxTranscriptChars: number;
+    /** Buffer consecutive turns and distill them together once the session is quiet. */
+    extractBatchQuietMs: number;
+    /** Hard cap on turns per extraction batch (2 disables effective batching). */
+    extractBatchMaxTurns: number;
     sourceExcerptMaxChars: number;
     maintenanceEnabled: boolean;
     maintenanceHour: number;

@@ -32,6 +32,8 @@ import { appendInjection } from './injections.js';
 import { applySavedEmbeddingConfig } from './embedding-config.js';
 import { redactSecrets } from './sanitize.js';
 import { applyCitationFeedback } from './feedback.js';
+import { batchDelay, batchReason, mergeCaptures, newBatchState, type BatchState } from './batching.js';
+import { expandQuery, shouldExpandQuery } from './query.js';
 import { AUTHORITY_NOTE, EVIDENCE_NOTE } from './authority.js';
 import { startMaintenanceSchedule } from './maintenance.js';
 import { RuntimeToggles } from './runtime.js';
@@ -251,6 +253,8 @@ loadCalibrationFile(path.join(storageDir, 'calibration.json'));
   // ------------------------------------------------------------------ //
   const agents = new Map<string, AgentRoute>();
   const buffers = new Map<string, TurnCapture>();
+  const pendingBatches = new Map<string, BatchState>();
+  const batchTimers = new Map<string, NodeJS.Timeout>();
   interface Job {
     capture: TurnCapture;
   }
@@ -299,6 +303,36 @@ loadCalibrationFile(path.join(storageDir, 'calibration.json'));
     void drainQueue();
   };
 
+  const emitBatch = (sessionId: string, force = false): void => {
+    const state = pendingBatches.get(sessionId);
+    if (!state) return;
+    const reason = batchReason(state, Date.now(), config, force);
+    if (!reason) {
+      if (config.debug) logger.info?.(`[holo-memory] batch ${sessionId} still buffering`);
+      return;
+    }
+    const timer = batchTimers.get(sessionId);
+    if (timer) clearTimeout(timer);
+    batchTimers.delete(sessionId);
+    pendingBatches.delete(sessionId);
+    if (state.captures.every((capture) => capture.userTexts.length === 0)) return;
+    if (config.debug) {
+      logger.info?.(`[holo-memory] extract batch ${sessionId}: ${state.captures.length} turns (${reason})`);
+    }
+    enqueueExtraction(mergeCaptures(state.captures));
+  };
+
+  const scheduleBatch = (sessionId: string): void => {
+    const existing = batchTimers.get(sessionId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      batchTimers.delete(sessionId);
+      emitBatch(sessionId);
+    }, batchDelay(config));
+    timer.unref?.();
+    batchTimers.set(sessionId, timer);
+  };
+
   const flushTurn = (sessionId: string, reason?: { kind?: string }): void => {
     const capture = buffers.get(sessionId);
     buffers.delete(sessionId);
@@ -311,7 +345,20 @@ loadCalibrationFile(path.join(storageDir, 'calibration.json'));
     const route = routeFor(sessionId);
     capture.provider = route.provider;
     capture.model = route.model;
-    enqueueExtraction(capture);
+
+    const state = pendingBatches.get(sessionId);
+    const now = Date.now();
+    if (!state) {
+      const next = newBatchState(capture, now);
+      pendingBatches.set(sessionId, next);
+      if (batchReason(next, now, config)) emitBatch(sessionId);
+      else scheduleBatch(sessionId);
+      return;
+    }
+    state.captures.push(capture);
+    state.lastAt = now;
+    if (batchReason(state, now, config)) emitBatch(sessionId);
+    else scheduleBatch(sessionId);
   };
 
   // ------------------------------------------------------------------ //
@@ -403,6 +450,7 @@ loadCalibrationFile(path.join(storageDir, 'calibration.json'));
   ctx.on('session/disposed', (session: any) => {
     if (!session?.id) return;
     flushTurn(session.id, { kind: 'complete' });
+    emitBatch(session.id, true);
     buffers.delete(session.id);
     agents.delete(session.id);
     injected.delete(session.id);
@@ -440,13 +488,28 @@ loadCalibrationFile(path.join(storageDir, 'calibration.json'));
     const cwd: string | undefined = agent?.session?.header?.cwd;
     const project = projectIdFor(cwd);
     const query = textOfMessage(promptMessage);
+    // Short / referential follow-ups ("继续", "按上次那样改") carry almost no
+    // lexical signal: expand them with the last session summary + previous user
+    // message for retrieval, while the audit log keeps the original query.
+    const lastL1 = (store.list('l1') as L1Record[])
+      .filter((record) => record.sessionId === sessionId)
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+    const turnBuffer = buffers.get(sessionId);
+    const priorUsers = turnBuffer?.userTexts ?? [];
+    const previousUser = priorUsers.length > 1 ? priorUsers[priorUsers.length - 2] : undefined;
+    const retrievalQuery = shouldExpandQuery(query)
+      ? expandQuery(query, { summary: lastL1?.summary, lastUser: previousUser })
+      : query;
+    if (config.debug && retrievalQuery !== query) {
+      logger.info?.(`[holo-memory] query expanded: ${query.slice(0, 40)} -> ${retrievalQuery.slice(0, 80)}`);
+    }
     let neuronHits: Array<{ id: string; activation: number }> | undefined;
     try {
       const neuron = ctx.get?.('neuronMemory') as
         | { expand?: (request: unknown) => Promise<{ hits?: Array<{ holoId?: string; activation?: number }> }> }
         | undefined;
-      if (neuron?.expand && query.trim().length >= 4) {
-        const expansion = await neuron.expand({ query, topK: 8, projectKey: project.key });
+      if (neuron?.expand && retrievalQuery.trim().length >= 4) {
+        const expansion = await neuron.expand({ query: retrievalQuery, topK: 8, projectKey: project.key });
         neuronHits = (expansion?.hits ?? [])
           .filter((hit) => typeof hit.holoId === 'string' && typeof hit.activation === 'number')
           .map((hit) => ({ id: hit.holoId as string, activation: hit.activation as number }))
@@ -470,7 +533,7 @@ loadCalibrationFile(path.join(storageDir, 'calibration.json'));
             .join('\n\n')
         : '';
       const recalled =
-        (await recall(store, embedder, config, query, {
+        (await recall(store, embedder, config, retrievalQuery, {
           projectKey: project.key,
           currentSessionId: sessionId,
           maxChars: config.injectMaxChars,

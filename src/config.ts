@@ -45,6 +45,8 @@ export const Config = z.object({
   extractTemperature: z.number().default(0.2),
   extractMinTurnChars: z.number().default(60),
   extractMaxTranscriptChars: z.number().default(12000),
+  extractBatchQuietMs: z.number().default(8000),
+  extractBatchMaxTurns: z.number().default(3),
   /** Max verbatim excerpt stored on a source pointer. */
   sourceExcerptMaxChars: z.number().default(1600),
   /** Daily maintenance: archive stale L1 dialogue summaries. */
@@ -103,6 +105,10 @@ export type HoloConfig = {
   extractTemperature: number;
   extractMinTurnChars: number;
   extractMaxTranscriptChars: number;
+  /** Buffer consecutive turns and distill them together once the session is quiet. */
+  extractBatchQuietMs: number;
+  /** Hard cap on turns per extraction batch (2 disables effective batching). */
+  extractBatchMaxTurns: number;
   sourceExcerptMaxChars: number;
   maintenanceEnabled: boolean;
   maintenanceHour: number;
@@ -152,6 +158,8 @@ export const DEFAULT_CONFIG: HoloConfig = {
   extractTemperature: 0.2,
   extractMinTurnChars: 60,
   extractMaxTranscriptChars: 12000,
+  extractBatchQuietMs: 8000,
+  extractBatchMaxTurns: 3,
   sourceExcerptMaxChars: 1600,
   maintenanceEnabled: true,
   maintenanceHour: 4,

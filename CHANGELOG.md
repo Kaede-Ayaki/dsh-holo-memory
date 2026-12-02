@@ -3,6 +3,28 @@
 All notable changes to `dsh-holo-memory` are documented here.
 Format follows Keep a Changelog; versions follow the package version.
 
+## [1.1.0] - 2026-12-03
+
+**主题：连续回合批量蒸馏 + 短跟进 query 展开；回归门禁改为确定性默认。**
+
+### Added
+
+- **回合批量蒸馏**：连续回合不再逐轮调用 LLM。`extractBatchQuietMs`（默认 8000）内安静、或累计 `extractBatchMaxTurns`（默认 3）轮后，再把这一段打包做一次蒸馏；中途被推翻的试错合并为最终结论，降低碎片与 token。
+  - 配置成 `extractBatchMaxTurns: 1`（或 `extractBatchQuietMs: 0`）即回到逐轮丢弃延迟的行为。
+  - `session/disposed` 会强制冲刷未完成的批次。
+- **短跟进 query 展开**：`继续 / 接着 / 按上次那样 / 那个 / 再来` 等跟进语，检索时拼接最近 L1 摘要与上一条用户消息；注入审计仍记录原始 query。
+  - 只对显式跟进语生效，普通短问题（“明天会下雨吗？”）不会被展开。
+- `eval/regression.mjs` 默认使用确定性 no-vector 基线；`--vector` 才启用向量模式（embedding 端点有 run-to-run 方差）。
+
+### Verification
+
+```text
+holo:   99/99 PASS
+neuron: 13/13 PASS
+regression (deterministic): PASS
+baseline-1.1.0: query recall@5 0.9489 · hit 1.0000 · quiet 0.4737 · coverage 1.0000
+```
+
 ## [1.0.2] - 2026-11-26
 
 **主题：关闭 v1.0.1 审计 N-01–N-10，把回归门禁从“哈希检查”升级为“指标门禁”。**
